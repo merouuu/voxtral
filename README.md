@@ -1,76 +1,66 @@
-# Voxtral entend l'émotion, mais ne sait pas la dire
+# Investigation of the modality gap in Voxtral-Mini-3B
 
-On fait écouter des phrases jouées par des acteurs à [Voxtral-Mini-3B](https://arxiv.org/abs/2507.13264), le modèle audio de Mistral. On regarde deux choses :
 
-1. **Ce que le modèle sait** : on lit ses calculs internes, couche par couche.
-2. **Ce que le modèle dit** : on lui pose la question, et on regarde sa réponse.
+[Voxtral-Mini-3B](https://arxiv.org/abs/2507.13264) is a Speech Understanding Model : audio and text as inputs, text as output. It can transcribe a speech extract or answer questions about its content. Voxtral first uses Whisper to encode the 16 kHz audio into 50 Hz frames of continuous embeddings. Then, an adapter downsamples them to 12.5 Hz and projects them into the token embedding space of a language model based on Ministral 3B. The audio extract and the text tokens of the question now live in this same embedding space. After concatenating them in the order [audio], [text], the language model generates the answer autoregressively, one text token at a time, conditioned on both the audio and the question. 
 
-## Le problème en une phrase
 
-L'émotion de la voix est bien présente à l'intérieur du modèle, mais quand on lui demande « quelle émotion ? », il répond au hasard.
+I wanted to investigate what this Speech Understanding Model does with paralinguistic information. Voxtral is supervised with transcripts, so nothing teaches it to describe how something is said. If we ask, in-context, "Is the person speaking in a high voice ?", we expect it to fail (spoiler : it does ! it answers at chance level). On the other hand, the language model reads the audio embeddings directly, not a transcript, so some acoustic information may still be preserved. This raises two questions:
 
-## Pourquoi
+1) How much of this acoustic information is preserved through the layers?
+2) Can we teach the model to use it, without degrading its understanding of what is said?
 
-Voxtral a appris uniquement à partir de transcriptions : répéter ce qui est dit, répondre à des questions sur le texte. On ne lui a jamais demandé de parler du ton de la voix. Il l'entend, mais n'a jamais appris à le dire.
+## Dataset and metric
 
-## Comment on le mesure
+In [CREMA-D](https://github.com/CheyneyComputerScience/CREMA-D), 91 actors say the same 12 sentences with six emotions (anger, disgust, fear, happiness, neutral and sadness). So the words say nothing about the emotion, only the voice does.
 
-- **Les données** : [CREMA-D](https://github.com/CheyneyComputerScience/CREMA-D), 91 acteurs qui disent 12 phrases sur 6 émotions (colère, dégoût, peur, joie, neutre, tristesse).
-- **Ce que le modèle sait** : à chaque étape du modèle, un petit classifieur (une *probe*) essaie de retrouver la phrase, le genre et l'émotion à partir des calculs internes. S'il y arrive, l'information est là.
-- **Ce que le modèle dit** : on lui pose la question avec un choix de réponses, sur des voix qu'il n'a jamais entendues.
+I also track two easier tasks: which sentence was said (pure semantics), and the speaker's gender (acoustic, like the emotion). All tests are done on actors never seen in training.
 
-Tous les scores sont **normalisés** : 0 % = hasard, 100 % = parfait.
+Since chance is different for each task (1/12, 1/2 and 1/6), I normalize the scores: 0% is chance, 100% is perfect.
 
-![Architecture de Voxtral et points de sonde](figures/architecture_en.png)
+$$\text{score} = \frac{\text{balanced accuracy} - \text{chance}}{1 - \text{chance}}$$
 
-Le son passe par l'encodeur Whisper, puis l'adaptateur, puis le décodeur de langage. Les points noirs sont les endroits où l'on place une probe : ce sont les abscisses de la figure suivante.
+## Baseline: in-context learning
 
-## Résultat 1 : l'écart entre savoir et dire
+I first describe the task in the prompt as a multiple-choice question, with no training and no solved example.
 
-![Figure principale](figures/main_figure_en.png)
+Voxtral scores 99.8% on the sentence and 88% on the gender, but 0% on the emotion. It answers "neutral" about 80% of the time, whatever the emotion.
 
-- **Traits pleins** : ce que le modèle sait. **Tirets** : ce qu'il dit.
-- **Phrase (bleu)** : il la sait et la dit, à 99,8 %. C'est son métier.
-- **Genre (vert)** : il le sait (93 à 97 %) et le dit bien (88 %).
-- **Émotion (orange)** : il la sait (72 % au début, 61 % à la dernière couche), mais il la dit à **0 %**. Il répond presque toujours la même chose.
+## Linear probing
 
-## Résultat 2 : un petit entraînement suffit à débloquer
+This experiment answers our first question : How much of this acoustic information is preserved through the layers? To check, I freeze Voxtral, average its hidden states over the audio, and train a linear classifier (the *probe*) to predict the emotion. I do this at ten points of the model, the black dots below.
 
-On ajoute au modèle une petite correction entraînable (une [LoRA](https://arxiv.org/abs/2106.09685), moins de 1 % des paramètres), et on lui apprend à répondre « quelle émotion ? » par un mot. On teste ensuite avec une **formulation jamais vue** pendant l'entraînement.
+![Architecture of Voxtral, with the probe points](figures/architecture_en.png)
 
-| | Sans LoRA | Avec LoRA |
-| --- | --- | --- |
-| Émotion, question jamais vue | 3,9 % | **37 %** |
-| Phrase | 99,8 % | 99,8 % |
-| Genre | 88 % | 88 % |
-| Probe émotion, dernière couche | 61 % | 62 % |
+![Probe scores along the model, compared with its answers](figures/probe_figure_en.png)
 
-- **L'émotion remonte à 37 %**, soit environ 60 % du chemin vers ce que le modèle sait (61 %).
-- **Rien n'est cassé** : la phrase et le genre ne bougent pas.
-- **Les probes ne bougent pas** : la LoRA n'a rien ajouté, elle a ouvert l'accès à une information déjà présente.
+The curves show what the model encodes (probes), and the right column shows what it says (its answers). For the emotion (in orange), the probe scores 72% after the encoder, and still 61% at the last layer. Most of the information is therefore preserved through the layers.
 
-![Confusions émotion](figures/confusion_emotion_en.png)
+## LoRA
 
-Lignes : l'émotion jouée. Colonnes : l'émotion répondue.
+This experiment answers our second question : Can we teach the model to use it, without degrading its understanding of what is said? I freeze Voxtral and train a [LoRA](https://arxiv.org/abs/2106.09685). I freeze Voxtral and finetune a LoRA in the last ten layers of the language model on query and value matrices.
 
-- **Sans LoRA (gauche)** : chaque ligne se ressemble, il répond surtout « sadness » quelle que soit l'émotion. Il n'écoute pas le ton.
-- **Avec LoRA (droite)** : la diagonale apparaît. Seule la colère reste mal reconnue, souvent confondue avec la joie.
 
-## À retenir
+Each training example is an audio extract, a question about the emotion (one of five phrasings), and the answer in one word. For every three emotion examples, I add one transcription example, to avoid catastrophic forgetting. I use AdamW and a learning rate of 2e-4, a single epoch.
 
-Le modèle perçoit l'émotion, mais son entraînement ne lui a jamais appris à s'en servir. La vraie correction serait de l'entraîner avec des données qui parlent du ton de la voix (comme [DeSTA2](https://arxiv.org/abs/2409.20007)). Une LoRA légère en montre déjà une bonne partie.
+On an open question never seen during training, the score goes from 3.9% to 37%, which closes about 60% of the gap with the last probe. The score on the sentence stays at 99.8%.
 
-## Les fichiers
+![Scores before and after the LoRA](figures/lora_figure_en.png)
 
-| Fichier | Rôle |
-| --- | --- |
-| `download_cremad.py` | Télécharge CREMA-D |
-| `extract.py` | Fait écouter chaque clip, garde les calculs internes |
-| `probe.py` | Entraîne les probes |
-| `behavioral.py` | Pose les questions au modèle |
-| `lora.py` | Entraîne la LoRA |
-| `plot.py`, `plot_confusion.py`, `plot_architecture.py` | Tracent les figures |
-| `ROADMAP.md` | La question, le protocole et les réponses en bref |
+## Limitations
+
+This is a small experiment. Voxtral-Mini is a small model (3B parameters), and the LoRA has only 0.9M parameters, trained on about 5,200 clips. A larger model or more data could give different results.
+
+The evaluation is also limited. The model's answers are tested on only 2,200 clips from 27 actors, all from CREMA-D: the same 12 short English sentences as in training, with acted emotions. I didn't test on another dataset. I also only test emotion and gender, which is a small part of the acoustic information.
+
+The LoRA only helps when the model answers with the emotion word, as in training. If I label the emotions A, B, C... and ask for the letter, the score is still 0%: the model keeps choosing "neutral" about 75% of the time. So it has learned to *say* the emotion, not to use it for any task.
+
+Finally, finding one sentence out of 12 is an easy test of semantics. It doesn't prove that the LoRA leaves the other abilities of the model intact: transcription errors (`asr.py`) would be a stricter test.
+
+## Conclusion
+
+How much of the acoustic information is preserved? For emotion, most of it. Can we teach the model to use it without degrading semantics? Only partly: with a light LoRA, the score goes from 3.9% to 37%, with no visible damage on our tests, but the model only learns to say the emotion.
+
+## Running the code
 
 ```bash
 python download_cremad.py data/CREMA-D
@@ -79,7 +69,7 @@ python probe.py outputs
 python behavioral.py outputs
 python lora.py outputs
 LORA=outputs/lora.pt python behavioral.py outputs
-python plot.py outputs && python plot_confusion.py outputs
+python plot_questions.py outputs && python plot_confusion.py outputs
 ```
 
-Sur le serveur GPU, chaque script se lance via `./run.sh` (par exemple `GPU=1 ./run.sh extract.py data/CREMA-D outputs`).
+On the GPU server, each script runs through `./run.sh` (for example `GPU=1 ./run.sh extract.py data/CREMA-D outputs`).
