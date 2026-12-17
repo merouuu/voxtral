@@ -4,7 +4,7 @@
 [Voxtral-Mini-3B](https://arxiv.org/abs/2507.13264) is a Speech Understanding Model : audio and text as inputs, text as output. It can transcribe a speech extract or answer questions about its content. Voxtral first uses Whisper to encode the 16 kHz audio into 50 Hz frames of continuous embeddings. Then, an adapter downsamples them to 12.5 Hz and projects them into the token embedding space of a language model based on Ministral 3B. The audio extract and the text tokens of the question now live in this same embedding space. After concatenating them in the order [audio], [text], the language model generates the answer autoregressively, one text token at a time, conditioned on both the audio and the question. 
 
 
-I wanted to investigate what this Speech Understanding Model does with paralinguistic information. Voxtral is supervised with transcripts, so nothing teaches it to describe how something is said. If we ask, in-context, "Is the person speaking in a high voice ?", we expect it to fail (spoiler : it does ! it answers at chance level). On the other hand, the language model reads the audio embeddings directly, not a transcript, so some acoustic information may still be preserved. This raises two questions:
+I wanted to investigate what this Speech Understanding Model does with paralinguistic information. Voxtral is supervised with transcripts, so nothing teaches it to describe how something is said. If we ask, in-context, "What emotion does the speaker express ?", we expect it to fail (spoiler : it does ! it answers at chance level). On the other hand, the language model reads the audio embeddings directly, not a transcript, so some acoustic information may still be preserved. This raises two questions:
 
 1) How much of this acoustic information is preserved through the layers?
 2) Can we teach the model to use it, without degrading its understanding of what is said?
@@ -37,7 +37,7 @@ The curves show what the model encodes (probes), and the right column shows what
 
 ## LoRA
 
-This experiment answers our second question : Can we teach the model to use it, without degrading its understanding of what is said? I freeze Voxtral and train a [LoRA](https://arxiv.org/abs/2106.09685). I freeze Voxtral and finetune a LoRA in the last ten layers of the language model on query and value matrices.
+This experiment answers our second question : Can we teach the model to use it, without degrading its understanding of what is said? I freeze Voxtral and finetune a [LoRA](https://arxiv.org/abs/2106.09685) on the query and value matrices of the last ten layers of the language model.
 
 
 Each training example is an audio extract, a question about the emotion (one of five phrasings), and the answer in one word. For every three emotion examples, I add one transcription example, to avoid catastrophic forgetting. I use AdamW and a learning rate of 2e-4, a single epoch.
@@ -59,6 +59,20 @@ Finally, finding one sentence out of 12 is an easy test of semantics. It doesn't
 ## Conclusion
 
 How much of the acoustic information is preserved? For emotion, most of it. Can we teach the model to use it without degrading semantics? Only partly: with a light LoRA, the score goes from 3.9% to 37%, with no visible damage on our tests, but the model only learns to say the emotion.
+
+## Files
+
+| File | Role |
+| --- | --- |
+| `download_cremad.py` | Downloads CREMA-D |
+| `extract.py` | Runs Voxtral on each clip and saves the hidden states |
+| `probe.py` | Trains the linear probes |
+| `behavioral.py` | Asks the model the questions |
+| `lora.py` | Trains the LoRA |
+| `asr.py` | Compares transcription errors before and after the LoRA |
+| `plot_questions.py`, `plot_architecture.py` | Draw the figures of this README |
+| `plot.py`, `plot_confusion.py` | Draw additional figures |
+| `ROADMAP.md` | The question, the protocol and the answers in short (in French) |
 
 ## Running the code
 
